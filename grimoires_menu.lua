@@ -1,20 +1,21 @@
--- Menu experimental para Grimoires Era (Delta / Roblox)
--- Farm: procura modelos cujo nome contenha "bandit", equipa a primeira Tool
--- e tenta ativá-la. Coleta: tenta prompts de itens/drops próximos.
--- O servidor pode bloquear ações; não há garantia de funcionamento.
+-- Grimoires Era: menu experimental com deslocamento a pé.
+-- Nenhuma função garante evitar detecção ou punição.
 local Players = game:GetService("Players")
+local PathfindingService = game:GetService("PathfindingService")
+local Workspace = game:GetService("Workspace")
 local player = Players.LocalPlayer
-local workspace = game:GetService("Workspace")
-local farm, collect, saved = false, false, nil
-local running = true
-local old = player:WaitForChild("PlayerGui"):FindFirstChild("PedroGrimoiresMenu")
+local farm, collect, running = false, false, true
+local saved, walking = nil, false
+
+local playerGui = player:WaitForChild("PlayerGui")
+local old = playerGui:FindFirstChild("PedroGrimoiresMenu")
 if old then old:Destroy() end
 local gui = Instance.new("ScreenGui")
 gui.Name = "PedroGrimoiresMenu"
 gui.ResetOnSpawn = false
-gui.Parent = player.PlayerGui
+gui.Parent = playerGui
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 250, 0, 310)
+frame.Size = UDim2.new(0, 260, 0, 320)
 frame.Position = UDim2.new(0, 20, 0.25, 0)
 frame.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
 frame.Active = true
@@ -42,11 +43,49 @@ local function button(text, callback)
     b.MouseButton1Click:Connect(function() callback(b) end)
     return b
 end
-local function root()
+local function characterParts()
     local character = player.Character
-    return character and character:FindFirstChild("HumanoidRootPart")
+    if not character then return nil, nil end
+    return character:FindFirstChild("HumanoidRootPart"), character:FindFirstChildOfClass("Humanoid")
 end
-button("Farm bandit: DESLIGADO", function(b)
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(0.94, 0, 0, 45)
+status.BackgroundTransparency = 1
+status.TextColor3 = Color3.fromRGB(220, 220, 220)
+status.TextWrapped = true
+status.TextSize = 12
+status.Text = "Aproxime-se dos bandits e equipe uma arma."
+local function say(text)
+    if gui.Parent then status.Text = text end
+end
+
+-- MoveTo percorre os pontos do caminho; não teleporta o personagem.
+local function walkTo(destination, keepGoing)
+    if walking then return false end
+    local root, hum = characterParts()
+    if not root or not hum or hum.Health <= 0 then return false end
+    walking = true
+    local success, result = pcall(function()
+        local path = PathfindingService:CreatePath()
+        path:ComputeAsync(root.Position, destination)
+        if path.Status ~= Enum.PathStatus.Success then return false end
+        for _, waypoint in ipairs(path:GetWaypoints()) do
+            if not running or not gui.Parent or not keepGoing() or hum.Health <= 0 or not root.Parent then return false end
+            if waypoint.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+            hum:MoveTo(waypoint.Position)
+            local untilTime = os.clock() + 3
+            while running and gui.Parent and keepGoing() and os.clock() < untilTime and root.Parent and (root.Position - waypoint.Position).Magnitude > 4 do
+                task.wait(0.2)
+            end
+            if not root.Parent or (root.Position - waypoint.Position).Magnitude > 6 then return false end
+        end
+        return true
+    end)
+    walking = false
+    if success then return result end
+    return false
+end
+local farmButton = button("Farm bandit: DESLIGADO", function(b)
     farm = not farm
     b.Text = "Farm bandit: " .. (farm and "LIGADO" or "DESLIGADO")
 end)
@@ -55,58 +94,62 @@ button("Coletar itens: DESLIGADO", function(b)
     b.Text = "Coletar itens: " .. (collect and "LIGADO" or "DESLIGADO")
 end)
 button("Marcar local atual", function(b)
-    local r = root()
-    if r then saved = r.CFrame; b.Text = "Local marcado!" end
+    local root = characterParts()
+    if root then saved = root.Position; b.Text = "Local marcado!" end
 end)
-button("Teleportar ao local marcado", function(b)
-    local r = root()
-    if r and saved then r.CFrame = saved else b.Text = "Marque um local primeiro" end
+button("Caminhar ao local marcado", function()
+    if not saved then say("Marque um local primeiro."); return end
+    if walking then say("Já estou caminhando."); return end
+    farm = false
+    farmButton.Text = "Farm bandit: DESLIGADO"
+    say("Caminhando até o local marcado...")
+    task.spawn(function()
+        local ok = walkTo(saved, function() return true end)
+        say(ok and "Chegou ao local marcado." or "Não foi possível chegar ao local.")
+    end)
 end)
 button("Fechar menu", function()
-    running = false
+    farm, collect, running = false, false, false
     gui:Destroy()
 end)
-local status = Instance.new("TextLabel")
-status.Size = UDim2.new(0.94, 0, 0, 40)
-status.BackgroundTransparency = 1
-status.TextColor3 = Color3.fromRGB(220, 220, 220)
-status.TextWrapped = true
-status.TextSize = 12
-status.Text = "Farm: aproxime-se de bandits e equipe uma arma."
 status.Parent = frame
 
 task.spawn(function()
     while running and gui.Parent do
-        if farm then
+        if farm and not walking then
             pcall(function()
-                local r = root()
-                if not r then return end
-                local nearest, dist = nil, 200
-                for _, obj in ipairs(workspace:GetDescendants()) do
+                local root, hum = characterParts()
+                if not root or not hum then return end
+                local nearest, distance = nil, 100
+                for _, obj in ipairs(Workspace:GetDescendants()) do
                     if obj:IsA("Model") and string.find(string.lower(obj.Name), "bandit", 1, true) then
-                        local hum = obj:FindFirstChildOfClass("Humanoid")
+                        local targetHum = obj:FindFirstChildOfClass("Humanoid")
                         local targetRoot = obj:FindFirstChild("HumanoidRootPart")
-                        if hum and targetRoot and hum.Health > 0 and not Players:GetPlayerFromCharacter(obj) then
-                            local d = (targetRoot.Position - r.Position).Magnitude
-                            if d < dist then nearest, dist = targetRoot, d end
+                        if targetHum and targetRoot and targetHum.Health > 0 and not Players:GetPlayerFromCharacter(obj) then
+                            local d = (targetRoot.Position - root.Position).Magnitude
+                            if d < distance then nearest, distance = targetRoot, d end
                         end
                     end
                 end
-                if not nearest then status.Text = "Nenhum bandit encontrado por perto."; return end
-                r.CFrame = nearest.CFrame * CFrame.new(0, 0, 4)
+                if not nearest then say("Nenhum bandit encontrado por perto."); return end
+                if distance > 7 then
+                    say("Caminhando até um bandit...")
+                    walkTo(nearest.Position, function() return farm and nearest.Parent ~= nil end)
+                end
+                root = characterParts()
+                if not farm or not root or not nearest.Parent or (nearest.Position - root.Position).Magnitude > 9 then return end
                 local character = player.Character
                 local tool = character and character:FindFirstChildOfClass("Tool")
                 if not tool then
                     local backpack = player:FindFirstChildOfClass("Backpack")
-                    local hum = character and character:FindFirstChildOfClass("Humanoid")
                     tool = backpack and backpack:FindFirstChildOfClass("Tool")
-                    if tool and hum then hum:EquipTool(tool) end
+                    if tool then hum:EquipTool(tool) end
                 end
-                if tool then tool:Activate(); status.Text = "Tentando atacar bandit com " .. tool.Name
-                else status.Text = "Nenhuma arma encontrada para atacar." end
+                if tool then tool:Activate(); say("Tentando atacar com " .. tool.Name)
+                else say("Equipe uma arma para atacar.") end
             end)
         end
-        task.wait(0.8)
+        task.wait(1.5)
     end
 end)
 
@@ -114,21 +157,23 @@ task.spawn(function()
     while running and gui.Parent do
         if collect then
             pcall(function()
-                local r = root()
-                if not r then return end
-                for _, obj in ipairs(workspace:GetDescendants()) do
+                local root = characterParts()
+                if not root then return end
+                for _, obj in ipairs(Workspace:GetDescendants()) do
+                    if not running or not collect then break end
                     if obj:IsA("ProximityPrompt") and obj.Enabled then
                         local label = string.lower(obj.Name .. " " .. obj.ActionText .. " " .. obj.ObjectText)
                         local isItem = string.find(label, "collect", 1, true) or string.find(label, "pickup", 1, true) or string.find(label, "pick up", 1, true) or string.find(label, "item", 1, true) or string.find(label, "drop", 1, true)
                         local part = obj.Parent
                         if part and part:IsA("Attachment") then part = part.Parent end
-                        if isItem and part and part:IsA("BasePart") and (part.Position - r.Position).Magnitude <= math.min(obj.MaxActivationDistance, 15) then
+                        if isItem and part and part:IsA("BasePart") and (part.Position - root.Position).Magnitude <= math.min(obj.MaxActivationDistance, 8) then
                             if type(fireproximityprompt) == "function" then fireproximityprompt(obj) end
+                            task.wait(1)
                         end
                     end
                 end
             end)
         end
-        task.wait(2)
+        task.wait(3)
     end
 end)
